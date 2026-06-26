@@ -19,6 +19,7 @@ Item {
     required property real sdfBorderOffset
 
     readonly property alias dashboard: dashBg
+    readonly property alias windowswitcher: windowswitcherBg
     readonly property alias launcher: launcherBg
     readonly property alias session: sessionBg
     readonly property alias sidebar: sidebarBg
@@ -49,6 +50,13 @@ Item {
         id: dashBg
 
         panel: root.panels.dashboard
+        deformAmount: 0.1
+    }
+
+    PanelBg {
+        id: windowswitcherBg
+
+        panel: root.panels.windowswitcher
         deformAmount: 0.1
     }
 
