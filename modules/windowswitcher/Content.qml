@@ -18,8 +18,8 @@ Item {
 
     readonly property var filteredWindows: {
         const all = Hypr.toplevels.values
-            .filter(t => t.workspace != null && !t.workspace.name.startsWith("special:"))
-            .sort((a, b) => (a.workspace?.id ?? 0) - (b.workspace?.id ?? 0));
+            .filter(t => t.workspace != null && !Hypr.isSpecialWorkspace(t.workspace))
+            .sort((a, b) => (Number(a.workspace?.address) || 0) - (Number(b.workspace?.address) || 0));
 
         const q = search.text.toLowerCase().trim();
         if (!q) return all;
@@ -78,9 +78,9 @@ Item {
             Keys.onPressed: event => {
                 const digit = parseInt(event.text);
                 if (digit >= 1 && digit <= 9) {
-                    const win = root.filteredWindows.find(w => w.workspace?.id === digit);
+                    const win = root.filteredWindows.find(w => Number(w.workspace?.address) === digit);
                     if (win) {
-                        Hypr.dispatch(Hypr.usingLua ? `hl.dsp.focus({ window = "address:${win.lastIpcObject.address}" })` : `focuswindow address:${win.lastIpcObject.address}`);
+                        Hypr.dispatch(`hl.dsp.focus({ window = ${Hypr.luaString("address:" + win.lastIpcObject.address)} })`);
                         root.screenState.windowswitcher = false;
                         event.accepted = true;
                     }
@@ -90,7 +90,7 @@ Item {
             onAccepted: {
                 const win = root.filteredWindows[list.currentIndex];
                 if (win) {
-                    Hypr.dispatch(Hypr.usingLua ? `hl.dsp.focus({ window = "address:${win.lastIpcObject.address}" })` : `focuswindow address:${win.lastIpcObject.address}`);
+                    Hypr.dispatch(`hl.dsp.focus({ window = ${Hypr.luaString("address:" + win.lastIpcObject.address)} })`);
                     root.screenState.windowswitcher = false;
                 }
             }
