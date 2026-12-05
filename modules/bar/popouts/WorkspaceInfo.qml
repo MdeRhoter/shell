@@ -10,7 +10,7 @@ ColumnLayout {
 
     spacing: Tokens.spacing.small
 
-    readonly property string groupLabel: WorkspaceNameConfig.nameForWorkspace(Hypr.activeWsId)
+    readonly property string groupLabel: WorkspaceNameConfig.nameForWorkspace(Hypr.activeWsNumber)
 
     readonly property var specialWindows: Hypr.toplevels.values.filter(t => t.workspace?.name.startsWith("special:"))
 

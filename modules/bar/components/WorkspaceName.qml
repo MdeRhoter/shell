@@ -11,7 +11,7 @@ StyledRect {
     readonly property color colour: Colours.palette.m3secondary
     readonly property int padding: Tokens.padding.small
     
-    readonly property string workspaceGroup: WorkspaceNameConfig.labelForWorkspace(Hypr.activeWsId)
+    readonly property string workspaceGroup: WorkspaceNameConfig.labelForWorkspace(Hypr.activeWsNumber)
     
     // Count windows in special workspaces
     readonly property int specialCount: {

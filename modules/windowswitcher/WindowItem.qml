@@ -22,7 +22,7 @@ Item {
     StateLayer {
         radius: Tokens.rounding.small
         onClicked: {
-            Hypr.dispatch(Hypr.usingLua ? `hl.dsp.focus({ window = "address:${root.window.lastIpcObject.address}" })` : `focuswindow address:${root.window.lastIpcObject.address}`);
+            Hypr.dispatch(`hl.dsp.focus({ window = ${Hypr.luaString("address:" + root.window.lastIpcObject.address)} })`);
             root.screenState.windowswitcher = false;
         }
     }
@@ -50,7 +50,7 @@ Item {
                 id: wsLabel
 
                 anchors.centerIn: parent
-                text: root.window.workspace?.id?.toString() ?? "?"
+                text: root.window.workspace?.address || "?"
                 font: Tokens.font.body.builders.small.weight(Font.Bold).build()
                 color: Colours.palette.m3onPrimaryContainer
             }
