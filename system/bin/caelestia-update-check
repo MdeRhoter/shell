@@ -108,7 +108,9 @@ if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
         # carried every local commit at some point (by content, not SHA), the
         # other machine ported and force-pushed, and ./update adopts that by
         # itself. Anything else needs a human; ./update prints what to run.
-        if [ -f system/lib/divergence.sh ] && . system/lib/divergence.sh && [ -z "$(unseen_local_commits "$branch")" ]; then
+        if [ -f system/lib/divergence.sh ] && . system/lib/divergence.sh && local_port_is_newer "$branch"; then
+            DUE+=("this machine's port is not published yet — run ./update (it offers to publish it)")
+        elif [ -z "$(unseen_local_commits "$branch")" ]; then
             DUE+=("origin/$branch was rewritten by a port on the other machine — run ./update")
         else
             DUE+=("diverged from origin/$branch (ahead $ahead / behind $behind) — run ./update for what to do")

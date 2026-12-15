@@ -138,7 +138,7 @@ resolve_conflicts() {
             "s:open a shell here to resolve (exit it to come back)" \
             "a:abort the $op (everything goes back to how it was)"
         case "$CHOICE" in
-            s) (cd "$REPO" && "${SHELL:-bash}") </dev/tty || true ;;
+            s) "${SHELL:-bash}" </dev/tty || true ;;
             c)
                 if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
                     printf '  Still unresolved — `git add` each file once its conflict markers are gone.\n'
@@ -201,39 +201,29 @@ unmatched_origin_commits() {
 # so no commit is lost; the old tip is kept as a branch anyway. Uncommitted
 # edits are carried across the same way `git pull --autostash` would.
 adopt_rewritten_origin() {
-    local branch="$1" backup stashed=false
+    local branch="$1" backup
     backup="backup/pre-adopt-$(date +%Y%m%d-%H%M%S)"
     git branch "$backup" HEAD
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-        git stash push -q -m "./update: adopt rewritten origin/$branch" && stashed=true
-    fi
-    git reset -q --hard "origin/$branch"
-    if [ "$stashed" = true ] && ! git stash pop -q; then
-        die "Adopted origin/$branch, but your uncommitted edits conflict with it. They are kept in 'git stash list'; resolve, then re-run ./update."
-    fi
-    step "origin/$branch was rewritten elsewhere (a port) and holds every commit you had → adopted it (old tip: $backup)"
+    step "origin/$branch was rewritten elsewhere (a port) and holds every commit you had → adopting it (old tip: $backup)"
+    wt_open "origin/$branch"
+    wt_land "$branch"
 }
 
 # The other machine ported and this one committed meanwhile: put just the new
 # commits on top of the port. A pull --rebase would replay the entire pre-port
 # history instead.
 move_onto_rewritten_origin() {
-    local branch="$1" unseen="$2" backup stashed=false
+    local branch="$1" unseen="$2" backup
     backup="backup/pre-adopt-$(date +%Y%m%d-%H%M%S)"
     git branch "$backup" HEAD
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-        git stash push -q -m "./update: move onto rewritten origin/$branch" && stashed=true
-    fi
-    git reset -q --hard "origin/$branch"
     step "replaying $(wc -l <<<"$unseen") commit(s) onto origin/$branch (old tip: $backup)"
+    wt_open "origin/$branch"
     # shellcheck disable=SC2046
     if ! git cherry-pick $(tac <<<"$unseen"); then
         resolve_conflicts cherry-pick \
-            || die "Cherry-pick aborted. You are on origin/$branch plus whatever applied; the old tip is $backup."
+            || { wt_discard; die "Cherry-pick aborted — nothing changed (old tip also saved as $backup)."; }
     fi
-    if [ "$stashed" = true ] && ! git stash pop -q; then
-        die "Your uncommitted edits conflict with the result. They are kept in 'git stash list'."
-    fi
+    wt_land "$branch"
 }
 
 # Runtime dependencies the PACKAGE declares that pacman cannot resolve for us.
@@ -565,6 +555,56 @@ ci_dispatch() {
     ci_wait "$CI_RUN"
 }
 
+# --- Rewrite history OFF the live checkout ----------------------------------
+# The shell runs its QML straight from this checkout (watchFiles), but its
+# native plugin is whatever pacman installed. Rebasing here therefore swaps the
+# QML at once while the matching plugin may be minutes away (a CI build), and a
+# QML/plugin mismatch segfaults on load. 2026-12-15: the first CI-built port
+# crash-looped the shell 31 times in 4 minutes, hit systemd's start limit, and
+# the restart that should have fixed it was refused.
+#
+# So every rebase / cherry-pick / adopt runs in a throwaway worktree. The
+# plugin for the result is installed from there, and only THEN does the live
+# checkout jump to the result, followed straight away by the restart. The
+# mismatch window shrinks from "however long the build takes" to seconds.
+MAIN_REPO="$REPO"
+WT="$(git rev-parse --git-common-dir)/caelestia-update-wt"
+WT="$(cd "$(dirname "$WT")" && pwd)/$(basename "$WT")"
+
+wt_open() {   # wt_open <start-commit>; leaves you cd'd into the worktree
+    if [ -d "$WT" ]; then git worktree remove --force "$WT" 2>/dev/null || rm -rf "$WT"; fi
+    git worktree prune
+    git worktree add --quiet --detach "$WT" "$1" || die "could not create worktree $WT"
+    cd "$WT"
+}
+
+wt_discard() {
+    cd "$MAIN_REPO"
+    git worktree remove --force "$WT" 2>/dev/null || true
+}
+
+# Install the native code of the worktree's HEAD (if what is installed does not
+# already match it), then move the live checkout there. Uncommitted edits in
+# the live checkout are carried across like `pull --autostash`.
+wt_land() {   # wt_land <branch>; returns cd'd back in the live checkout
+    local branch="$1" result inst stashed=false
+    result="$(git rev-parse HEAD)"
+    inst="$(installed_rev || true)"
+    if [ -z "$inst" ] || ! git cat-file -e "$inst^{commit}" 2>/dev/null || native_differs "$inst" "$result"; then
+        REPO="$WT" install_native "$branch"
+        REPO="$MAIN_REPO"
+    fi
+    cd "$MAIN_REPO"
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        git stash push -q -m "./update: carry edits to ${result:0:8}" && stashed=true
+    fi
+    git reset -q --hard "$result"
+    git worktree remove --force "$WT" 2>/dev/null || true
+    if [ "$stashed" = true ] && ! git stash pop -q; then
+        printf '\033[1;33m!\033[0m Your uncommitted edits conflict with %s; they are kept in `git stash list`.\n' "${result:0:8}" >&2
+    fi
+}
+
 # Get HEAD's native code installed: CI package if possible, local compile if
 # not. CAELESTIA_LOCAL_BUILD=1 forces the local compile (e.g. uncommitted C++).
 install_native() {
@@ -578,7 +618,7 @@ install_native() {
         return 0
     else
         ask "No usable CI package. Compile locally instead (slow on the laptop)?" y \
-            || die "Nothing installed — the running plugin is older than HEAD's native code. Run ./update again when CI has a build."
+            || die "Nothing installed, and the live checkout was not moved, so the shell keeps running what it ran. Run ./update again when CI has a build."
     fi
     build_install
 }
@@ -695,6 +735,11 @@ restart_shell() {
     # `systemctl cat` is the existence check: it fails when no such unit is known,
     # unlike is-enabled/is-active which also fail for a present-but-stopped unit.
     if systemctl --user cat caelestia.service >/dev/null 2>&1; then
+        # A crash loop before this point (e.g. a QML/plugin mismatch while a
+        # build ran) can exhaust StartLimitBurst, and systemd then refuses the
+        # very restart that fixes it ("start of the service was attempted too
+        # often", 2026-12-15). This restart is deliberate: clear the counter.
+        systemctl --user reset-failed caelestia.service 2>/dev/null || true
         systemctl --user restart caelestia.service \
             || die "systemctl --user restart caelestia.service failed — check 'systemctl --user status caelestia.service'."
     else
@@ -914,15 +959,8 @@ port_upstream() {
     [ "$branch" != "HEAD" ] || die "Detached HEAD — checkout your branch first."
     git remote get-url upstream >/dev/null 2>&1 || die "No 'upstream' remote — add caelestia-dots/shell as 'upstream' first."
 
-    # A rebase needs a clean tree. Offer to carry edits across instead of
-    # sending you off to stash them yourself.
-    stash_flag=()
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-        git status --short | grep -v '^??' | sed 's/^/      /'
-        ask "Uncommitted changes above. Stash them during the port and put them back after?" y \
-            || die "Not porting with uncommitted changes."
-        stash_flag=(--autostash)
-    fi
+    # Uncommitted edits are fine: the rebase runs in a worktree, and wt_land
+    # carries the edits onto the result like `pull --autostash` would.
 
     step "fetch upstream (tags + main)"
     git fetch --quiet --tags upstream main || die "Could not fetch upstream."
@@ -961,18 +999,20 @@ port_upstream() {
     step "snapshot backup branch: $backup"
     git branch "$backup"
 
-    step "rebasing $branch onto $target (custom commits replayed on top)"
-    if ! git rebase "${stash_flag[@]}" "$target"; then
+    step "rebasing $branch onto $target in a side worktree (the running shell is untouched)"
+    wt_open HEAD
+    if ! git rebase "$target"; then
         # Conflicts are expected on a port and need judgment (which side wins
         # in a forked component); walk through them here rather than exiting.
         resolve_conflicts rebase \
-            || die "Port aborted — $branch is back where it was (also saved as $backup)."
+            || { wt_discard; die "Port aborted — $branch is unchanged (also saved as $backup)."; }
     fi
 
-    # The base moved, so native code almost certainly changed. Install it right
-    # here so the running shell IS the ported version to test, before origin
-    # is touched. install_native builds it on CI from the ci/ staging branch.
-    install_native "$branch"
+    # The base moved, so native code almost certainly changed. Install it
+    # (built on CI from the ci/ staging branch), and only then move the live
+    # checkout onto the port and restart, so the running shell IS the port to
+    # test before origin is touched.
+    wt_land "$branch"
     prune_image_cache
     restart_shell
     verify_shell
@@ -1062,14 +1102,16 @@ if git fetch --quiet origin "$branch" 2>/dev/null; then
     behind="$(git rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
     if [ "$ahead" -gt 0 ] && [ "$behind" -gt 0 ]; then
         unseen="$(unseen_local_commits "$branch")"
-        if [ -z "$unseen" ]; then
+        if [ -z "$unseen" ] && ! local_port_is_newer "$branch"; then
             adopt_rewritten_origin "$branch"
         else
-            n_unseen="$(wc -l <<<"$unseen")"
-            printf '\033[1;33m!\033[0m Local and origin/%s have diverged (ahead %s / behind %s),\n' "$branch" "$ahead" "$behind"
-            printf '  and %s local commit(s) were never on origin:\n' "$n_unseen"
-            git --no-pager log --no-walk=unsorted --format='      %h %s' $(head -10 <<<"$unseen")
-            [ "$n_unseen" -le 10 ] || printf '      … and %s more\n' "$((n_unseen - 10))"
+            n_unseen="$(grep -c . <<<"$unseen" || true)"
+            printf '\033[1;33m!\033[0m Local and origin/%s have diverged (ahead %s / behind %s).\n' "$branch" "$ahead" "$behind"
+            if [ "$n_unseen" -gt 0 ]; then
+                printf '  %s local commit(s) were never on origin:\n' "$n_unseen"
+                git --no-pager log --no-walk=unsorted --format='      %h %s' $(head -10 <<<"$unseen")
+                [ "$n_unseen" -le 10 ] || printf '      … and %s more\n' "$((n_unseen - 10))"
+            fi
             # Did origin itself get rewritten (a force-push from the other
             # machine), or did it only move forward? @{1} is the value before
             # the most recent update of the tracking ref.
@@ -1130,8 +1172,18 @@ if git fetch --quiet origin "$branch" 2>/dev/null; then
     fi
 fi
 
-if ! git pull --rebase --autostash; then
-    resolve_conflicts rebase || die "Rebase aborted — nothing changed."
+# Bring in origin. Done in a worktree like every other rewrite (see wt_open):
+# the plugin for the result is installed BEFORE the live QML changes.
+git fetch --quiet origin "$branch" 2>/dev/null || step "fetch failed — continuing with what is here"
+if git rev-parse -q --verify "origin/$branch" >/dev/null \
+    && [ "$(git rev-list --count "HEAD..origin/$branch")" -gt 0 ]; then
+    wt_open HEAD
+    if ! git rebase --quiet "origin/$branch"; then
+        resolve_conflicts rebase || { wt_discard; die "Rebase aborted — nothing changed."; }
+    fi
+    wt_land "$branch"
+else
+    echo "Already up to date."
 fi
 new="$(git rev-parse HEAD)"
 
@@ -1139,6 +1191,11 @@ new="$(git rev-parse HEAD)"
 needs_build=false
 if [ "$old" != "$new" ]; then
     if native_differs "$old" "$new"; then needs_build=true; fi
+fi
+# wt_land usually installed it already, before moving the checkout.
+if [ "$needs_build" = true ] && inst_rev="$(installed_rev)" \
+    && git cat-file -e "$inst_rev^{commit}" 2>/dev/null && ! native_differs "$inst_rev" "$new"; then
+    needs_build=false
 fi
 # Also build if the plugin isn't installed yet (fresh machine / first run).
 #
