@@ -45,3 +45,16 @@ unseen_local_commits() {
             grep -qxF -- "$at $s" <<<"$keys" || printf '%s\n' "$h"
         done
 }
+
+# Is HEAD based on a strictly NEWER upstream than origin/<branch>? Then THIS
+# machine ported (and has not published yet), whatever unseen_local_commits
+# says: a port keeps author date + subject, so by content alone origin "has
+# seen" every ported commit, and adopting it would silently undo the port.
+# Returns 1 when unsure (no upstream/main fetched).
+local_port_is_newer() {
+    local here there
+    git rev-parse -q --verify upstream/main >/dev/null 2>&1 || return 1
+    here="$(git merge-base HEAD upstream/main 2>/dev/null)" || return 1
+    there="$(git merge-base "origin/$1" upstream/main 2>/dev/null)" || return 1
+    [ "$here" != "$there" ] && git merge-base --is-ancestor "$there" "$here"
+}
