@@ -72,14 +72,14 @@ When windows are in `special:magic`, a count badge appears below the group lette
 
 ### PendingUpdates
 
-Shows a `system_update` icon (highlighted when updates are available) with the pending package count below. The fly-out lists each package as `name  oldVer → newVer`. Clicking launches `garuda-update` in the configured terminal.
+Shows a `system_update` icon (highlighted when updates are available) with the pending package count below. The fly-out lists each package as `name  oldVer → newVer`, with AUR packages marked `(AUR)`. Clicking launches `garuda-update` in the configured terminal.
 
 **Files:**
-- `services/Updates.qml` — singleton; runs `checkupdates` on startup and every hour. Checks the exit code (0 = updates, 2 = none, anything else = error) and puts failures in `Updates.error`, so a broken repo (such as a rotated signing key) shows as an error instead of "up to date"
+- `services/Updates.qml` — singleton; runs `checkupdates` on startup and every hour. Checks the exit code (0 = updates, 2 = none, anything else = error) and puts failures in `Updates.error`, so a broken repo (such as a rotated signing key) shows as an error instead of "up to date". Also runs `yay -Qua` in parallel, because `checkupdates` only covers the sync repos and AUR packages fell behind unseen (brave-bin was four releases behind on 2026-12-13). `yay -Qua` exits 1 with no output when nothing is outdated, so it only counts as failed when it exits non-zero and also writes to stderr. An AUR failure goes into `Updates.aurError` and is shown as a warning above the repo list, which stays visible
 - `modules/bar/components/PendingUpdates.qml` — bar component
 - `modules/bar/popouts/UpdatesInfo.qml` — fly-out content
 
-**Dependencies:** `checkupdates` from `pacman-contrib` (already installed on Garuda)
+**Dependencies:** `checkupdates` from `pacman-contrib` (already installed on Garuda), and `yay` for the AUR check (without it, the AUR check reports an error)
 
 **Click action:**
 ```qml

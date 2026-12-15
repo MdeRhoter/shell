@@ -33,6 +33,15 @@ ColumnLayout {
         font: Tokens.font.mono.small
     }
 
+    StyledText {
+        Layout.maximumWidth: 400
+        visible: !Updates.loading && Updates.error.length === 0 && Updates.aurError.length > 0
+        text: qsTr("AUR check failed: %1").arg(Updates.aurError)
+        wrapMode: Text.Wrap
+        color: Colours.palette.m3error
+        font: Tokens.font.mono.small
+    }
+
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: 1
@@ -44,7 +53,7 @@ ColumnLayout {
     // A plain Repeater grew the popout past the screen edge with 200+ updates.
     // Cap the list at maxRows and scroll the rest.
     readonly property int maxRows: 20
-    readonly property var lines: Updates.updates.map(u => `${u.name}  ${u.oldVer} \u2192 ${u.newVer}`)
+    readonly property var lines: Updates.updates.map(u => `${u.name}  ${u.oldVer} \u2192 ${u.newVer}${u.source === "aur" ? "  (AUR)" : ""}`)
     readonly property string longestLine: lines.reduce((a, b) => b.length > a.length ? b : a, "")
 
     TextMetrics {
