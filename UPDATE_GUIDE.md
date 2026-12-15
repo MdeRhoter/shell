@@ -58,14 +58,13 @@ when any of the three ways this setup goes stale has happened:
 |---|---|
 | the installed plugin is behind your HEAD in native code (`plugin/`, `extras/`, `CMakeLists.txt`, `packaging/`) — QML-only commits are already live and do not count | `./update` |
 | the other machine pushed to `origin/<branch>` | `./update` |
-| upstream `main` has `feat`/`fix`/`perf` commits your branch lacks (listed in the notification; `chore`/`ci`/`docs` are ignored), or a new release tag | `./update --port` (onto `upstream/main`; `--port --tag` for the latest release instead) |
-| local and `origin` have both moved | `./update` (adopts a port from the other machine by itself; otherwise prints what to run) |
+| upstream `main` has `feat`/`fix`/`perf` commits your branch lacks (listed in the notification; `chore`/`ci`/`docs` are ignored), or a new release tag | `./update` (offers the port onto `upstream/main` at the end; `./update --port --tag` ports onto the latest release instead) |
+| local and `origin` have both moved | `./update` (adopts a port from the other machine by itself; otherwise asks what to do and does it) |
 
 **It only ever reports — it never applies anything.** That is deliberate and not a
 limitation to "fix" later: `./update` needs `sudo` for `cmake --install` (a timer has no
 tty, and a NOPASSWD rule for it would be passwordless root, since `build/` is
-user-writable) and it restarts the shell out from under you; `./update --port` stops for
-manual conflict resolution by design. So the apply half stays a decision you make.
+user-writable) and it restarts the shell out from under you, and a port needs you there for its conflicts. So the apply half stays a decision you make.
 
 It will not nag. A notification fires when the *set* of pending items changes, and an
 unchanged set is re-raised only weekly — so a port you are not ready for does not produce
