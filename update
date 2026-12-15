@@ -8,9 +8,13 @@
 # shell restart). See CUSTOMIZATIONS.md / UPDATE_GUIDE.md for the manual steps
 # this automates.
 #
-#   ./update                sync fork, rebuild if needed, restart, verify
+#   ./update                sync fork, install native code if needed (CI-built
+#                           by preference), restart, verify — then OFFERS what
+#                           is due next (push, port). Every action that changes
+#                           history, pushes, or compiles locally is asked first;
+#                           with no terminal every question answers no.
 #   ./update --status       read-only: what is running vs HEAD vs upstream
-#   ./update --force-build  rebuild + reinstall even if nothing looks changed
+#   ./update --force-build  compile locally + reinstall, even if nothing changed
 #   ./update --port         rebase custom commits onto upstream/main
 #   ./update --port --tag   ... onto the latest upstream release tag instead
 #   ./update --prune-cache  prune the image cache only (no build, no restart)
@@ -38,6 +42,9 @@ cd "$REPO"
 # system/bin/caelestia-update-check so both report the same thing.
 # shellcheck source=system/lib/upstream.sh
 . "$REPO/system/lib/upstream.sh"
+# unseen_local_commits — shared with caelestia-update-check.
+# shellcheck source=system/lib/divergence.sh
+. "$REPO/system/lib/divergence.sh"
 
 # THE BUILD FLAGS LIVE IN packaging/PKGBUILD NOW (ENABLE_MODULES, the install
 # prefix, the accelerators). Do not reintroduce them here: two copies of that
@@ -58,13 +65,98 @@ cd "$REPO"
 step() { printf '\033[1;34m→\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
-# A port rewrites branch history, so the post-port push must be forced. Always
-# use --force-with-lease, never --force: it aborts if origin moved since our
-# last fetch (e.g. a push from another machine — see the multi-machine
-# workflow), so we can never silently clobber work from the other box.
-force_push_hint() {
-    printf '  ⓘ Use --force-with-lease (not --force): it refuses to overwrite origin if another\n'
-    printf '    machine pushed since your last fetch, so a rewritten branch never clobbers it.\n'
+# --- Interactive prompts ----------------------------------------------------
+# ./update ASKS before doing anything it used to print as a command for you to
+# run, and then does it — no "re-run with --this" round trips. Without a
+# terminal (the update-check timer, a pipe) every question answers NO and the
+# script stops where it would otherwise have asked, so nothing destructive ever
+# happens unattended.
+if [ -t 0 ] && [ -t 1 ]; then INTERACTIVE=true; else INTERACTIVE=false; fi
+
+# ask "question" [y|n]  — default answer second; returns 0 for yes.
+ask() {
+    local q="$1" def="${2:-n}" hint ans
+    [ "$def" = y ] && hint="[Y/n]" || hint="[y/N]"
+    if [ "$INTERACTIVE" != true ]; then
+        printf '\033[1;35m?\033[0m %s %s → no terminal, answering no\n' "$q" "$hint" >&2
+        return 1
+    fi
+    while :; do
+        read -r -p $'\033[1;35m?\033[0m '"$q $hint " ans </dev/tty || return 1
+        case "${ans,,}" in
+            "") [ "$def" = y ]; return ;;
+            y|yes) return 0 ;;
+            n|no) return 1 ;;
+        esac
+    done
+}
+
+# choose "question" "k:label" ... — sets CHOICE to the chosen key. The first
+# option is the default. Without a terminal CHOICE is "q" (quit).
+choose() {
+    local q="$1" opt ans keys=""; shift
+    CHOICE=q
+    if [ "$INTERACTIVE" != true ]; then
+        printf '\033[1;35m?\033[0m %s → no terminal, stopping here\n' "$q" >&2
+        return 0
+    fi
+    printf '\033[1;35m?\033[0m %s\n' "$q"
+    for opt in "$@"; do
+        printf '    [%s] %s\n' "${opt%%:*}" "${opt#*:}"
+        keys+="${opt%%:*}"
+    done
+    while :; do
+        read -r -p "  choice [${1%%:*}]: " ans </dev/tty || { CHOICE=q; return 0; }
+        ans="${ans,,}"; [ -n "$ans" ] || ans="${1%%:*}"
+        [ "${#ans}" -eq 1 ] && [[ "$keys" == *"$ans"* ]] && { CHOICE="$ans"; return 0; }
+    done
+}
+
+git_op_in_progress() {   # $1 = rebase | cherry-pick
+    case "$1" in
+        rebase) [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ] ;;
+        cherry-pick) [ -f "$(git rev-parse --git-path CHERRY_PICK_HEAD)" ] || [ -f "$(git rev-parse --git-path sequencer/todo)" ] ;;
+    esac
+}
+
+# Walk a stopped rebase / cherry-pick to the end WITH you, instead of exiting
+# and asking you to finish it and come back. Returns 1 if you aborted (the
+# operation is then rolled back by git itself).
+resolve_conflicts() {
+    local op="$1" unresolved
+    while git_op_in_progress "$op"; do
+        unresolved="$(git diff --name-only --diff-filter=U)"
+        if [ -n "$unresolved" ]; then
+            printf '\033[1;33m!\033[0m %s stopped on conflicts in:\n' "$op"
+            sed 's/^/      /' <<<"$unresolved"
+        else
+            printf '\033[1;33m!\033[0m %s is paused while applying %s.\n' "$op" \
+                "$(git log -1 --format='%h %s' REBASE_HEAD 2>/dev/null || git log -1 --format='%h %s' CHERRY_PICK_HEAD 2>/dev/null || echo '?')"
+        fi
+        choose "Resolve them (edit, then \`git add\`), then:" \
+            "c:continue — I've resolved and staged everything" \
+            "s:open a shell here to resolve (exit it to come back)" \
+            "a:abort the $op (everything goes back to how it was)"
+        case "$CHOICE" in
+            s) (cd "$REPO" && "${SHELL:-bash}") </dev/tty || true ;;
+            c)
+                if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+                    printf '  Still unresolved — `git add` each file once its conflict markers are gone.\n'
+                    continue
+                fi
+                # An empty commit (fully superseded by upstream) cannot be
+                # continued, only skipped.
+                if git diff --cached --quiet && git_op_in_progress "$op"; then
+                    step "nothing left of this commit after resolving → skipping it"
+                    git "$op" --skip || true
+                else
+                    GIT_EDITOR=true git "$op" --continue || true
+                fi ;;
+            a) git "$op" --abort; return 1 ;;
+            q) die "Stopped in the middle of a $op. Finish it with 'git $op --continue' or undo it with 'git $op --abort'." ;;
+        esac
+    done
+    return 0
 }
 
 # Revision of the build that is CURRENTLY INSTALLED system-wide.
@@ -90,36 +182,6 @@ native_differs() {
     git cat-file -e "$1^{commit}" 2>/dev/null || return 0
     git cat-file -e "$2^{commit}" 2>/dev/null || return 0
     ! git diff --quiet "$1" "$2" -- "${NATIVE_PATHS[@]}"
-}
-
-# Local commits that origin/<branch> has NEVER carried, as far as this clone
-# knows. Checked against every value the remote-tracking ref has ever had (its
-# reflog), not just the current one, because that is what tells the two kinds of
-# divergence apart:
-#
-#   - the OTHER machine ported and force-pushed: every local commit was on origin
-#     before the rewrite, so this prints nothing, and adopting origin loses no
-#     work (2026-11-12: the laptop was told to "push the port first", a port it
-#     never made; following that advice would have force-pushed the stale
-#     pre-port history over the real port);
-#   - THIS machine ported, or committed while the other one pushed: the rewritten
-#     or new commits were never on origin, so they are printed.
-#
-# Keep in sync with the copy in system/bin/caelestia-update-check.
-unseen_local_commits() {
-    local ref="refs/remotes/origin/$1" h
-    local seen=()
-    # Read the raw log, not `git reflog show`: each line holds the OLD and the
-    # NEW value, and the old one is often the only record of the pre-port tip
-    # (a clone does not log the tracking ref's initial value, so its first
-    # entry is the forced update itself).
-    while read -r h; do
-        # Reflog entries can outlive their objects after a gc; skip those.
-        git cat-file -e "$h^{commit}" 2>/dev/null && seen+=("$h")
-    done < <(awk '{print $1; print $2}' "$(git rev-parse --git-path "logs/$ref")" 2>/dev/null \
-                 | grep -v '^0\{40\}$' | sort -u)
-    [ "${#seen[@]}" -gt 0 ] || seen=("$ref")
-    git rev-list HEAD --not "${seen[@]}" --
 }
 
 # Origin-only commits with no rebased counterpart in local history. A rebase
@@ -150,6 +212,28 @@ adopt_rewritten_origin() {
         die "Adopted origin/$branch, but your uncommitted edits conflict with it. They are kept in 'git stash list'; resolve, then re-run ./update."
     fi
     step "origin/$branch was rewritten elsewhere (a port) and holds every commit you had → adopted it (old tip: $backup)"
+}
+
+# The other machine ported and this one committed meanwhile: put just the new
+# commits on top of the port. A pull --rebase would replay the entire pre-port
+# history instead.
+move_onto_rewritten_origin() {
+    local branch="$1" unseen="$2" backup stashed=false
+    backup="backup/pre-adopt-$(date +%Y%m%d-%H%M%S)"
+    git branch "$backup" HEAD
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        git stash push -q -m "./update: move onto rewritten origin/$branch" && stashed=true
+    fi
+    git reset -q --hard "origin/$branch"
+    step "replaying $(wc -l <<<"$unseen") commit(s) onto origin/$branch (old tip: $backup)"
+    # shellcheck disable=SC2046
+    if ! git cherry-pick $(tac <<<"$unseen"); then
+        resolve_conflicts cherry-pick \
+            || die "Cherry-pick aborted. You are on origin/$branch plus whatever applied; the old tip is $backup."
+    fi
+    if [ "$stashed" = true ] && ! git stash pop -q; then
+        die "Your uncommitted edits conflict with the result. They are kept in 'git stash list'."
+    fi
 }
 
 # Runtime dependencies the PACKAGE declares that pacman cannot resolve for us.
@@ -423,6 +507,82 @@ CI_WORKFLOW=build-pkg.yml
 CI_ARTIFACT=caelestia-shell-fork-pkg
 CI_QT_PKGS=(qt6-base qt6-declarative qt6-multimedia)
 
+ci_slug() { git remote get-url origin | sed -E 's#^(https://github\.com/|git@github\.com:)##; s#\.git$##'; }
+
+# Poll a run until it finishes. gh run watch redraws a full screen of steps; a
+# one-line ticker is enough for a ~5 min job. Returns 1 unless it succeeded.
+ci_wait() {
+    local run="$1" slug st concl t0=$SECONDS
+    slug="$(ci_slug)"
+    while :; do
+        read -r st concl < <(gh run view "$run" --repo "$slug" --json status,conclusion \
+                                -q '"\(.status) \(.conclusion)"' 2>/dev/null || echo "unknown ?")
+        if [ "$st" = completed ]; then
+            printf '\r\033[K'
+            [ "$concl" = success ] && { step "CI run $run succeeded ($(( (SECONDS - t0) / 60 ))m)"; return 0; }
+            printf '\033[1;31m✗\033[0m CI run %s finished: %s — https://github.com/%s/actions/runs/%s\n' "$run" "$concl" "$slug" "$run" >&2
+            return 1
+        fi
+        printf '\r\033[K  waiting for CI run %s: %s, %dm%02ds' "$run" "$st" $(( (SECONDS - t0) / 60 )) $(( (SECONDS - t0) % 60 ))
+        sleep 15
+    done
+}
+
+# Get CI to build HEAD and wait for it; sets CI_RUN / CI_SHA. HEAD that is
+# already on origin/<branch> is built there. Anything else (a fresh port, local
+# commits) goes to the ci/<branch> staging branch first: build-pkg.yml only runs
+# on push for the real branches, so the staging push builds nothing by itself
+# and never shows up on the other machine, and a port is built and TESTED here
+# before origin/<branch> is rewritten.
+ci_dispatch() {
+    local branch="$1" slug head ref r s i
+    slug="$(ci_slug)"; head="$(git rev-parse HEAD)"
+    if git rev-parse -q --verify "origin/$branch" >/dev/null \
+        && [ "$(git rev-parse "origin/$branch")" = "$head" ]; then
+        ref="$branch"
+    else
+        ref="ci/$branch"
+        step "pushing HEAD to staging branch $ref (not $branch) for CI to build"
+        git push --quiet --force origin "HEAD:refs/heads/$ref" || { step "push to $ref failed → building locally"; return 1; }
+    fi
+    step "starting $CI_WORKFLOW on $ref"
+    gh workflow run "$CI_WORKFLOW" --repo "$slug" --ref "$ref" >/dev/null \
+        || { step "could not start the CI workflow → building locally"; return 1; }
+    # The dispatch returns before the run exists; find it by branch + sha.
+    CI_RUN=""
+    for i in $(seq 1 20); do
+        sleep 3
+        while read -r r s; do
+            [ "$s" = "$head" ] && { CI_RUN="$r"; break; }
+        done < <(gh run list --repo "$slug" --workflow "$CI_WORKFLOW" --branch "$ref" \
+                    --event workflow_dispatch --limit 5 --json databaseId,headSha \
+                    -q '.[] | "\(.databaseId) \(.headSha)"' 2>/dev/null)
+        [ -n "$CI_RUN" ] && break
+    done
+    [ -n "$CI_RUN" ] || { step "the dispatched CI run never appeared → building locally"; return 1; }
+    CI_SHA="$head"
+    step "CI run $CI_RUN: https://github.com/$slug/actions/runs/$CI_RUN"
+    ci_wait "$CI_RUN"
+}
+
+# Get HEAD's native code installed: CI package if possible, local compile if
+# not. CAELESTIA_LOCAL_BUILD=1 forces the local compile (e.g. uncommitted C++).
+install_native() {
+    if [ "${CAELESTIA_LOCAL_BUILD:-0}" = 1 ]; then
+        step "CAELESTIA_LOCAL_BUILD=1 → building locally"
+    elif ! git diff --quiet HEAD -- "${NATIVE_PATHS[@]}" 2>/dev/null; then
+        # CI builds commits; it cannot see edits that only exist here.
+        step "uncommitted native changes → building locally"
+    elif install_ci_package "$1"; then
+        step "installed the CI-built package (no local compile)"
+        return 0
+    else
+        ask "No usable CI package. Compile locally instead (slow on the laptop)?" y \
+            || die "Nothing installed — the running plugin is older than HEAD's native code. Run ./update again when CI has a build."
+    fi
+    build_install
+}
+
 install_ci_package() {
     local tmp rc
     tmp="$(mktemp -d)"
@@ -432,20 +592,40 @@ install_ci_package() {
 }
 
 _install_ci_package() {
-    local branch="$1" tmp="$2" slug head run="" sha="" r s pkg so bad name ver mine
+    local branch="$1" tmp="$2" slug head run="" sha="" r s st pkg so bad name ver mine
     command -v gh >/dev/null 2>&1 || { step "gh not installed → no CI package"; return 1; }
     gh auth status >/dev/null 2>&1 || { step "gh not logged in → no CI package"; return 1; }
-    slug="$(git remote get-url origin | sed -E 's#^(https://github\.com/|git@github\.com:)##; s#\.git$##')"
+    slug="$(ci_slug)"
     head="$(git rev-parse HEAD)"
 
-    while read -r r s; do
-        [ -n "$s" ] || continue
+    # Any branch of the fork will do, including the ci/ staging branch a port
+    # is built from: what matters is that the run built HEAD's native code.
+    # Pull-request runs upload no package, so they are skipped.
+    while read -r r s st; do
+        [ -n "$st" ] || continue
         native_differs "$s" "$head" && continue
-        run="$r"; sha="$s"; break
-    done < <(gh run list --repo "$slug" --workflow "$CI_WORKFLOW" --branch "$branch" \
-                --status success --limit 30 --json databaseId,headSha \
-                -q '.[] | "\(.databaseId) \(.headSha)"' 2>/dev/null)
-    [ -n "$run" ] || { step "no successful CI build matches HEAD's native code → building locally"; return 1; }
+        if [ "$st" = success ]; then run="$r"; sha="$s"; break; fi
+        # Building right now (e.g. the other machine just pushed): waiting a
+        # few minutes beats compiling here.
+        if [ "$st" = in_progress ] || [ "$st" = queued ] || [ "$st" = pending ] || [ "$st" = waiting ]; then
+            if ask "CI run $r is building this code right now (${s:0:8}, $st). Wait for it instead of compiling here?" y; then
+                ci_wait "$r" || return 1
+                run="$r"; sha="$s"
+            fi
+            break
+        fi
+    done < <(gh run list --repo "$slug" --workflow "$CI_WORKFLOW" --limit 40 \
+                --json databaseId,headSha,status,conclusion,event \
+                -q '.[] | select(.event != "pull_request")
+                        | select(.conclusion == "success" or .conclusion == "" or .conclusion == null)
+                        | "\(.databaseId) \(.headSha) \(if .conclusion == "success" then "success" else .status end)"' 2>/dev/null)
+
+    if [ -z "$run" ]; then
+        step "no CI build of HEAD's native code yet"
+        ask "Have CI build it (~5 min, the laptop stays idle) instead of compiling here?" y || return 1
+        ci_dispatch "$branch" || return 1
+        run="$CI_RUN"; sha="$CI_SHA"
+    fi
 
     step "downloading CI package from run $run (${sha:0:8})"
     if ! gh run download "$run" --repo "$slug" -n "$CI_ARTIFACT" -D "$tmp" >/dev/null 2>&1; then
@@ -539,8 +719,13 @@ verify_shell() {
     if systemctl --user cat caelestia.service >/dev/null 2>&1 \
        && ! systemctl --user is-active --quiet caelestia.service; then
         printf '\033[1;31m✗\033[0m Shell is NOT running (caelestia.service inactive after restart).\n' >&2
-        printf '    systemctl --user start caelestia.service\n' >&2
-        printf '    systemctl --user status caelestia.service   # if it will not stay up\n' >&2
+        if ask "Start caelestia.service now?" y; then
+            systemctl --user start caelestia.service || true
+            sleep 3
+            systemctl --user is-active --quiet caelestia.service \
+                && printf '\033[1;32m✓\033[0m Shell is running.\n' \
+                || systemctl --user status caelestia.service --no-pager -n 15 >&2 || true
+        fi
         return 0
     fi
     errs="$(journalctl --user -u caelestia.service --since "${RESTART_TS:-1 min ago}" --no-pager 2>/dev/null \
@@ -549,8 +734,15 @@ verify_shell() {
     if [ -n "$errs" ]; then
         printf '\033[1;33m!\033[0m Shell restarted but the journal shows QML errors:\n' >&2
         printf '%s\n' "$errs" | sed 's/^/    /' >&2
-        printf '  Usually a QML/plugin mismatch — try `./update --force-build`. If it started\n' >&2
-        printf '  right after a port, see the "upstream deleted a component" note in UPDATE_GUIDE.md.\n' >&2
+        printf '  Usually a QML/plugin mismatch. If it started right after a port, see the\n' >&2
+        printf '  "upstream deleted a component" note in UPDATE_GUIDE.md.\n' >&2
+        # Once per run: a rebuild that does not help will not help twice.
+        if [ "${VERIFY_REBUILT:-0}" != 1 ] && ask "Compile the plugin locally from HEAD and restart (slow)?" n; then
+            VERIFY_REBUILT=1
+            build_install
+            restart_shell
+            verify_shell
+        fi
     else
         printf '\033[1;32m✓\033[0m Shell came up clean.\n'
     fi
@@ -696,7 +888,7 @@ status_report() {
         if [ -z "$up" ]; then
             printf 'upstream       : %s \033[1;32m(level)\033[0m\n' "$UPSTREAM_REF"
         elif [ "$nrel" -gt 0 ]; then
-            printf 'upstream       : %s \033[1;33m— port due: ./update --port\033[0m\n' "$up"
+            printf 'upstream       : %s \033[1;33m— port due: ./update offers it\033[0m\n' "$up"
         else
             printf 'upstream       : %s \033[1;32m(housekeeping only)\033[0m\n' "$up"
         fi
@@ -722,9 +914,15 @@ port_upstream() {
     [ "$branch" != "HEAD" ] || die "Detached HEAD — checkout your branch first."
     git remote get-url upstream >/dev/null 2>&1 || die "No 'upstream' remote — add caelestia-dots/shell as 'upstream' first."
 
-    # A rebase needs a clean tree; don't silently stash custom edits mid-port.
-    git diff --quiet && git diff --cached --quiet || \
-        die "Working tree not clean — commit or stash your changes before porting."
+    # A rebase needs a clean tree. Offer to carry edits across instead of
+    # sending you off to stash them yourself.
+    stash_flag=()
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        git status --short | grep -v '^??' | sed 's/^/      /'
+        ask "Uncommitted changes above. Stash them during the port and put them back after?" y \
+            || die "Not porting with uncommitted changes."
+        stash_flag=(--autostash)
+    fi
 
     step "fetch upstream (tags + main)"
     git fetch --quiet --tags upstream main || die "Could not fetch upstream."
@@ -740,14 +938,20 @@ port_upstream() {
     else
         target="$(git rev-parse --short "$UPSTREAM_REF")"
         step "target: $UPSTREAM_REF at $target — $(git log -1 --format=%s "$target")"
-        printf '  Upstream commits this brings in that matter:\n'
-        upstream_missing_relevant | sed 's/^/    /'
     fi
 
     base="$(git merge-base HEAD "$target")"
     if [ "$base" = "$(git rev-parse "$target^{commit}")" ]; then
         printf '\033[1;32m✓\033[0m Already based on %s — nothing to port.\n' "$target"
         exit 0
+    fi
+
+    # Never port on top of a stale branch: if origin moved (the other machine
+    # pushed or ported), sync first, or the two machines end up with competing
+    # ports — what happened on 2026-12-05.
+    if git fetch --quiet origin "$branch" 2>/dev/null \
+        && [ "$(git rev-list --count "HEAD..origin/$branch")" -gt 0 ]; then
+        die "origin/$branch has commits this machine lacks. Run a plain ./update first (it syncs, then offers the port)."
     fi
 
     backup="backup/${branch}-pre-$(git describe --tags "$target" 2>/dev/null || echo "$target")"
@@ -758,32 +962,41 @@ port_upstream() {
     git branch "$backup"
 
     step "rebasing $branch onto $target (custom commits replayed on top)"
-    if ! git rebase "$target"; then
-        printf '\033[1;33m!\033[0m Rebase hit conflicts — this is expected; resolve by hand:\n' >&2
-        printf '    1. edit conflicted files, `git add` them\n' >&2
-        printf '    2. `git rebase --continue`   (repeat until done)\n' >&2
-        # NOT --port: once the rebase lands, merge-base HEAD == target, so --port
-        # short-circuits on "Already based on ... nothing to port" and never
-        # reaches build_install. --force-build is the correct finisher.
-        printf '    3. `./update --force-build` to rebuild + restart, then force-push\n' >&2
-        printf '  Bail out anytime with `git rebase --abort` — your branch is also saved at %s.\n' "$backup" >&2
-        exit 1
+    if ! git rebase "${stash_flag[@]}" "$target"; then
+        # Conflicts are expected on a port and need judgment (which side wins
+        # in a forked component); walk through them here rather than exiting.
+        resolve_conflicts rebase \
+            || die "Port aborted — $branch is back where it was (also saved as $backup)."
     fi
 
-    # The base moved, so native code almost certainly changed — rebuild and
-    # restart right here so the running shell IS the ported version to test.
-    # Doing it in-line avoids the trap where a follow-up plain `./update` would
-    # `git pull --rebase` against the still-old origin and UNDO the port.
-    build_install
+    # The base moved, so native code almost certainly changed. Install it right
+    # here so the running shell IS the ported version to test, before origin
+    # is touched. install_native builds it on CI from the ci/ staging branch.
+    install_native "$branch"
     prune_image_cache
     restart_shell
     verify_shell
-    printf '\033[1;32m✓\033[0m Ported onto %s, rebuilt, and restarted. Test the running shell; if good:\n' "$target"
-    printf '      git push --force-with-lease origin %s\n' "$branch"
-    force_push_hint
-    printf '  Until you push, origin still has the OLD history — do NOT run plain ./update first\n' >&2
-    printf '  (it would rebase the port away). The sync step now guards against this anyway.\n' >&2
+    printf '\033[1;32m✓\033[0m Ported onto %s and restarted. Try the shell now.\n' "$target"
     printf '  Backup of the pre-port branch: %s\n' "$backup"
+
+    missing="$(unmatched_origin_commits "$branch")"
+    if [ -n "$missing" ]; then
+        printf '\033[1;33m!\033[0m Publishing will drop these origin commits, which have no counterpart in the port\n' >&2
+        printf '  (superseded by upstream during the port, presumably):\n' >&2
+        sed 's/^/      /' <<<"$missing" >&2
+    fi
+    # Publish straight away when it works: an unpushed port is how the two
+    # machines ended up with competing ports (2026-11-30 / 12-05).
+    if ask "Does the shell work? Publish the port to origin/$branch (force-with-lease)?" n; then
+        git push --force-with-lease origin "$branch" \
+            || die "Push refused — origin moved since the fetch. Run a plain ./update (it sorts out the divergence)."
+        git push --quiet origin --delete "ci/$branch" 2>/dev/null || true
+        printf '\033[1;32m✓\033[0m Port published. The other machine adopts it on its next ./update.\n'
+    else
+        printf '  Not published. Origin still has the old history; the next ./update sees this\n'
+        printf '  machine as the ported side and offers to publish it then.\n'
+        printf '  To throw the port away instead: git reset --hard %s\n' "$backup"
+    fi
     exit 0
 }
 
@@ -853,10 +1066,10 @@ if git fetch --quiet origin "$branch" 2>/dev/null; then
             adopt_rewritten_origin "$branch"
         else
             n_unseen="$(wc -l <<<"$unseen")"
-            printf '\033[1;31m✗\033[0m Local and origin/%s have diverged (ahead %s / behind %s),\n' "$branch" "$ahead" "$behind" >&2
-            printf '  and %s local commit(s) were never on origin:\n' "$n_unseen" >&2
-            git log --no-walk=unsorted --format='      %h %s' $(head -10 <<<"$unseen") >&2
-            [ "$n_unseen" -le 10 ] || printf '      … and %s more\n' "$((n_unseen - 10))" >&2
+            printf '\033[1;33m!\033[0m Local and origin/%s have diverged (ahead %s / behind %s),\n' "$branch" "$ahead" "$behind"
+            printf '  and %s local commit(s) were never on origin:\n' "$n_unseen"
+            git --no-pager log --no-walk=unsorted --format='      %h %s' $(head -10 <<<"$unseen")
+            [ "$n_unseen" -le 10 ] || printf '      … and %s more\n' "$((n_unseen - 10))"
             # Did origin itself get rewritten (a force-push from the other
             # machine), or did it only move forward? @{1} is the value before
             # the most recent update of the tracking ref.
@@ -865,43 +1078,60 @@ if git fetch --quiet origin "$branch" 2>/dev/null; then
                 # Both at once: the other machine ported, and these were
                 # committed here meanwhile. A pull --rebase would replay the
                 # whole pre-port history too; carry over only the new commits.
-                printf '\n  origin/%s was rewritten by a port on the other machine. Move your new commits onto it:\n' "$branch" >&2
-                printf '      git branch backup/pre-adopt-%s\n' "$(date +%Y%m%d)" >&2
-                printf '      git reset --hard origin/%s\n' "$branch" >&2
-                printf '      git cherry-pick %s\n' "$(tac <<<"$unseen" | cut -c1-8 | tr '\n' ' ')" >&2
-                printf '  then re-run ./update. Never force-push from here: it would undo the port.\n' >&2
-                exit 1
-            fi
+                printf '  origin/%s was rewritten by a port on the other machine.\n' "$branch"
+                ask "Move these $n_unseen commit(s) onto that port (old tip kept as a backup branch)?" y \
+                    || die "Left as is. Never force-push from here: it would undo the other machine's port."
+                move_onto_rewritten_origin "$branch" "$unseen"
             # A port moves the branch onto a newer upstream base. If both sides
             # sit on the same one, nobody ported: these are ordinary commits
             # made on both machines, and a force-push is never the answer.
-            if git rev-parse -q --verify upstream/main >/dev/null 2>&1 \
+            elif git rev-parse -q --verify upstream/main >/dev/null 2>&1 \
                 && [ "$(git merge-base HEAD upstream/main 2>/dev/null)" = "$(git merge-base "origin/$branch" upstream/main 2>/dev/null)" ]; then
-                printf '\n  Both machines committed since the last sync (no port involved). Replay yours on top:\n' >&2
-                printf '      git pull --rebase    # then re-run ./update\n' >&2
-                printf '  Never force-push here: it would delete the commits the other machine pushed.\n' >&2
-                exit 1
+                printf '  Both machines committed since the last sync (no port involved).\n'
+                ask "Replay your $n_unseen commit(s) on top of origin/$branch?" y \
+                    || die "Left as is. Never force-push here: it would delete the commits the other machine pushed."
+                # falls through to the pull --rebase below
+            else
+                # This side sits on a newer upstream: most likely a port made
+                # here and never published.
+                missing="$(unmatched_origin_commits "$branch")"
+                if [ -n "$missing" ]; then
+                    printf '  Publishing would discard these origin commits, which have no counterpart here\n'
+                    printf '  (dropped as superseded during the port, or pushed from the other machine since):\n'
+                    sed 's/^/      /' <<<"$missing"
+                fi
+                # Default to publishing only when this side's upstream base
+                # really is newer than origin's; otherwise default to quitting.
+                opt_p="p:publish this machine's port to origin/$branch (force-with-lease)"
+                opt_r="r:replay my commits on top of origin/$branch instead (I did NOT port here)"
+                opt_q="q:quit, change nothing"
+                base_here="$(git merge-base HEAD upstream/main 2>/dev/null || true)"
+                base_there="$(git merge-base "origin/$branch" upstream/main 2>/dev/null || true)"
+                if [ -n "$base_here" ] && [ -n "$base_there" ] && [ "$base_here" != "$base_there" ] \
+                    && git merge-base --is-ancestor "$base_there" "$base_here"; then
+                    choose "This machine ported onto a newer upstream and never published it. What now?" "$opt_p" "$opt_r" "$opt_q"
+                else
+                    choose "Cannot tell which side ported (no upstream/main to compare). What now?" "$opt_q" "$opt_p" "$opt_r"
+                fi
+                case "$CHOICE" in
+                    p)
+                        if [ -n "$missing" ]; then
+                            ask "Those origin commits will be lost (cherry-pick them first if needed). Publish anyway?" n \
+                                || die "Nothing pushed."
+                        fi
+                        git push --force-with-lease origin "$branch" \
+                            || die "Push refused — origin moved since the fetch. Run ./update again."
+                        git fetch --quiet origin "$branch" ;;
+                    r) ;;   # falls through to the pull --rebase below
+                    *) die "Nothing changed." ;;
+                esac
             fi
-            printf '\n  If you ran ./update --port on THIS machine, push the port:\n' >&2
-            printf '      git push --force-with-lease origin %s\n' "$branch" >&2
-            force_push_hint >&2
-            missing="$(unmatched_origin_commits "$branch")"
-            if [ -n "$missing" ]; then
-                printf '  \033[1;33m!\033[0m That push would discard these origin commits, which have no counterpart here\n' >&2
-                printf '    (dropped as superseded during the port, or pushed from the other machine since):\n' >&2
-                sed 's/^/      /' <<<"$missing" >&2
-                printf '    Cherry-pick any you still need before pushing.\n' >&2
-            fi
-            printf '\n  If you did NOT port here, those are new local commits — never force-push. Replay them:\n' >&2
-            printf '      git pull --rebase    # then re-run ./update\n' >&2
-            printf '  Refusing to auto-rebase so a port is never undone.\n' >&2
-            exit 1
         fi
     fi
 fi
 
 if ! git pull --rebase --autostash; then
-    die "Rebase hit a conflict. Resolve it, run 'git rebase --continue', then re-run ./update."
+    resolve_conflicts rebase || die "Rebase aborted — nothing changed."
 fi
 new="$(git rev-parse HEAD)"
 
@@ -1049,14 +1279,8 @@ fi
 
 # --- 3. Build + install (only if needed) -----------------------------------
 if [ "$needs_build" = true ]; then
-    # CAELESTIA_LOCAL_BUILD=1 skips the CI package (e.g. to test uncommitted C++;
-    # --force-build always builds locally too).
-    if [ "${CAELESTIA_LOCAL_BUILD:-0}" != 1 ] && install_ci_package "$branch"; then
-        step "native inputs changed → installed the CI-built package (no local compile)"
-    else
-        step "native inputs changed → rebuilding"
-        build_install
-    fi
+    step "native inputs changed"
+    install_native "$branch"
 else
     step "no native changes — skipping rebuild"
 fi
@@ -1086,7 +1310,7 @@ if git remote get-url upstream >/dev/null 2>&1; then
         if [ "${#relevant[@]}" -gt 0 ]; then
             printf '\033[1;33m!\033[0m Upstream Caelestia: %s\n' "$up"
             printf '%s\n' "${relevant[@]}" | sed 's/^[^ ]* /    • /'
-            printf '  Run ./update --port to rebase your custom commits onto %s.\n' "$UPSTREAM_REF"
+            PORT_DUE=1
         elif [ -n "$up" ]; then
             printf '\033[1;32m✓\033[0m Upstream Caelestia: %s — housekeeping only, nothing to port.\n' "$up"
         else
@@ -1096,5 +1320,24 @@ if git remote get-url upstream >/dev/null 2>&1; then
         if [ -n "$tag" ] && ! git merge-base --is-ancestor "$tag" HEAD 2>/dev/null; then
             printf '\033[1;33m!\033[0m Upstream release %s is out and not in your branch.\n' "$tag"
         fi
+    fi
+fi
+
+# --- 6. Offer what used to be printed as "now run ..." ---------------------
+# Unpushed commits first: a port on top of them would rewrite them anyway, and
+# the other machine only sees what is on origin.
+if git rev-parse -q --verify "origin/$branch" >/dev/null; then
+    n_ahead="$(git rev-list --count "origin/$branch..HEAD")"
+    if [ "$n_ahead" -gt 0 ] && [ "$(git rev-list --count "HEAD..origin/$branch")" -eq 0 ]; then
+        printf '\033[1;33m!\033[0m %s local commit(s) not on origin/%s:\n' "$n_ahead" "$branch"
+        git --no-pager log --format='      %h %s' "origin/$branch..HEAD" | head -10
+        if ask "Push them (plain fast-forward push)?" y; then
+            git push origin "$branch" || printf '\033[1;33m!\033[0m Push failed; the next ./update will sort it out.\n' >&2
+        fi
+    fi
+fi
+if [ "${PORT_DUE:-0}" = 1 ]; then
+    if ask "Port your custom commits onto $UPSTREAM_REF now? (CI builds it; you test, then decide whether to publish)" n; then
+        port_upstream   # never returns
     fi
 fi

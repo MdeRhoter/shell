@@ -19,7 +19,7 @@
 # the working tree — deliberately, because the two things that would need
 # automating are exactly the two that must not be: `./update` wants sudo for
 # `cmake --install` (no tty here) and restarts the shell out from under you,
-# and `./update --port` stops for manual conflict resolution by design.
+# and the port (./update offers it) walks you through conflicts interactively.
 #
 # Silent when everything is current. Run with -v to print the full state.
 #
@@ -104,17 +104,11 @@ if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
     behind="$(git rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
     ahead="$(git rev-list --count "origin/$branch..HEAD" 2>/dev/null || echo 0)"
     if [ "$behind" -gt 0 ] && [ "$ahead" -gt 0 ]; then
-        # Same test ./update uses (unseen_local_commits there; keep in sync): if
-        # origin has carried every local commit at some point, the other machine
-        # ported and force-pushed, and ./update adopts that by itself. Anything
-        # else needs a human, and ./update prints exactly what to run.
-        seen=()
-        while read -r h; do
-            git cat-file -e "$h^{commit}" 2>/dev/null && seen+=("$h")
-        done < <(awk '{print $1; print $2}' "$(git rev-parse --git-path "logs/refs/remotes/origin/$branch")" 2>/dev/null \
-                     | grep -v '^0\{40\}$' | sort -u)
-        [ "${#seen[@]}" -gt 0 ] || seen=("refs/remotes/origin/$branch")
-        if [ -z "$(git rev-list HEAD --not "${seen[@]}" -- 2>/dev/null)" ]; then
+        # Same test ./update uses (system/lib/divergence.sh): if origin has
+        # carried every local commit at some point (by content, not SHA), the
+        # other machine ported and force-pushed, and ./update adopts that by
+        # itself. Anything else needs a human; ./update prints what to run.
+        if [ -f system/lib/divergence.sh ] && . system/lib/divergence.sh && [ -z "$(unseen_local_commits "$branch")" ]; then
             DUE+=("origin/$branch was rewritten by a port on the other machine — run ./update")
         else
             DUE+=("diverged from origin/$branch (ahead $ahead / behind $behind) — run ./update for what to do")
@@ -138,7 +132,7 @@ if [ -f system/lib/upstream.sh ]; then
     mapfile -t relevant < <(upstream_missing_relevant)
     summary="$(upstream_summary)"
     if [ "${#relevant[@]}" -gt 0 ]; then
-        DUE+=("${#relevant[@]} upstream feat/fix/perf commit(s) to port — run ./update --port")
+        DUE+=("${#relevant[@]} upstream feat/fix/perf commit(s) to port — run ./update (it offers the port)")
         # Show what is new, so the notification says whether it is worth it.
         # Capped: a long gap must not produce a screen-high popup.
         for line in "${relevant[@]:0:6}"; do
