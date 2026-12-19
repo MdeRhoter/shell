@@ -147,7 +147,13 @@ Singleton {
         id: aurProc
 
         running: false
-        command: ["yay", "-Qua", "--color", "never"]
+        // yay is not installed here (only a shell alias to paru, which Process
+        // cannot see), so a bare "yay" never started, never exited, and left
+        // the widget on "Checking for updates" forever (2026-12-19). Go through
+        // sh so a missing helper becomes an exit code + stderr instead.
+        // --nodevel: the -git devel check times out on git.outfoxxed.me and
+        // would turn every check into an AUR error.
+        command: ["sh", "-c", "if command -v paru >/dev/null; then exec paru -Qua --nodevel --color never; elif command -v yay >/dev/null; then exec yay -Qua --color never; else echo 'no AUR helper (paru/yay) found' >&2; exit 127; fi"]
 
         stdout: StdioCollector {
             id: aurOut
@@ -168,6 +174,25 @@ Singleton {
         onExited: (exitCode, exitStatus) => {
             root._aurCode = exitCode;
             root._aurMaybeDone();
+        }
+    }
+
+    // Watchdog: if a check hangs or a Process never reports back, end the
+    // spinner with an error instead of showing "Checking" forever.
+    Timer {
+        running: root.loading
+        interval: 180000  // 3 minutes
+        onTriggered: {
+            const msg = "update check timed out";
+            if (!root._repo) {
+                repoProc.running = false;
+                root._repo = { code: -2, out: "", err: msg };
+            }
+            if (!root._aur) {
+                aurProc.running = false;
+                root._aur = { code: 1, out: "", err: msg };
+            }
+            root._maybeFinish();
         }
     }
 
