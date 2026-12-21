@@ -79,6 +79,29 @@ jobs:
         # partially-synced db is the classic Arch partial-upgrade trap.
         run: pacman -Syu --needed --noconfirm ccache mold namcap
 
+      # makepkg runs with --nodeps, so a dependency the image lacks surfaces
+      # as a confusing CMake/linker error deep in build(). AUR deps can only
+      # come from the image (it has no AUR helper), and the image is rebuilt
+      # only by hand: scheduled runs fire from the default branch (main), not
+      # this one. 2026-12-21: upstream added caelestia-lib, the Nov-21 image
+      # predated it, and the build died at find_package(caelestia).
+      - name: Report AUR dependencies the image lacks
+        working-directory: packaging
+        run: |
+          deps=$(sed 's/#.*//' PKGBUILD | awk '/^(make)?depends=\(/{on=1} on{print} on&&/\)/{on=0}' \
+                 | grep -oE "'[^']+'" | tr -d "'")
+          # Repo packages missing here are fine (fonts, swappy... are runtime
+          # only, and anything needed to build is in the image or pacman -S'able);
+          # only AUR-only ones can never appear without an image rebuild.
+          missing=""
+          for d in $(pacman -T $deps || true); do
+            pacman -Si "${d%%[<>=]*}" >/dev/null 2>&1 || missing="$missing $d"
+          done
+          [ -z "$missing" ] && exit 0
+          # A warning, not a failure: runtime-only AUR deps (caelestia-cli,
+          # fonts) are rightly absent. If the build then fails, this is why.
+          echo "::warning::CI image lacks AUR package(s):$missing. If one is needed to build, add it to update-image.yml and run: gh workflow run update-image.yml --ref ${GITHUB_REF_NAME}"
+
       # makepkg refuses to run as root, and update-image.yml deletes the builder
       # user it used at image build time. runuser rather than sudo so this does
       # not depend on a sudoers rule the image also strips.
