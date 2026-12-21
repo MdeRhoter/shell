@@ -71,11 +71,14 @@ DUE=()   # things that need action
 INFO=()  # context lines, shown in -v and in the notification body
 
 # --- 1. Is what is INSTALLED built from what is CHECKED OUT? ---------------
-# Same marker ./update trusts: /usr/lib/caelestia/version has the source revision
-# baked in at compile time, so it reports what actually got installed rather than
-# what we think we installed. Line 3 of --terse is the revision.
+# Same marker ./update trusts (installed_rev there): the source revision baked in
+# at compile time, so it reports what actually got installed rather than what we
+# think we installed. Builds since upstream d80556bc record it as GitRevision= in
+# the component file; older ones only in the /usr/lib/caelestia/version binary.
 inst=""
-if [ -x /usr/lib/caelestia/version ]; then
+ini=/usr/share/caelestia/components/caelestia-shell.ini
+[ -r "$ini" ] && inst="$(sed -n 's/^GitRevision=//p' "$ini" | head -1)"
+if [ -z "$inst" ] && [ -x /usr/lib/caelestia/version ]; then
     inst="$(/usr/lib/caelestia/version --terse 2>/dev/null | sed -n 3p)"
 fi
 #

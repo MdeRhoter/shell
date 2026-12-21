@@ -159,14 +159,25 @@ resolve_conflicts() {
     return 0
 }
 
-# Revision of the build that is CURRENTLY INSTALLED system-wide.
-# /usr/lib/caelestia/version is a tiny binary with the source revision baked in
-# at compile time (CMakeLists passes GIT_REVISION from `git rev-parse HEAD`), so
+# Revision of the build that is CURRENTLY INSTALLED system-wide, as baked in at
+# compile time (the PKGBUILD passes GIT_REVISION from `git rev-parse HEAD`), so
 # it reports what actually got installed — our build or the distro package's.
-# Line 3 of --terse is the revision. Returns non-zero if nothing is installed.
+# Returns non-zero if nothing is installed.
+#
+# Since upstream d80556bc (2026-12-21) caelestia_setup() records it in a
+# component file, GitRevision=<sha>, and the /usr/lib/caelestia/version helper
+# binary is gone. Reading only the binary made the first install of a build
+# without it die AFTER pacman -U, with the live checkout not yet moved: new
+# plugin under old QML. The binary stays as a fallback for older builds.
+CAELESTIA_COMPONENT_INI=/usr/share/caelestia/components/caelestia-shell.ini
 installed_rev() {
-    [ -x /usr/lib/caelestia/version ] || return 1
-    /usr/lib/caelestia/version --terse 2>/dev/null | sed -n 3p
+    local rev=""
+    [ -r "$CAELESTIA_COMPONENT_INI" ] \
+        && rev="$(sed -n 's/^GitRevision=//p' "$CAELESTIA_COMPONENT_INI" | head -1)"
+    [ -z "$rev" ] && [ -x /usr/lib/caelestia/version ] \
+        && rev="$(/usr/lib/caelestia/version --terse 2>/dev/null | sed -n 3p)"
+    [ -n "$rev" ] || return 1
+    printf '%s\n' "$rev"
 }
 
 # Does the NATIVE code differ between two revisions? The package ships only the
@@ -751,7 +762,7 @@ _install_ci_package() {
     step "installing CI package $(basename "$pkg")"
     sudo pacman -U --noconfirm "$pkg" || { step "pacman -U failed → building locally"; return 1; }
     [ "$(installed_rev || true)" = "$sha" ] \
-        || die "installed the CI package but /usr/lib/caelestia/version does not report ${sha:0:8}"
+        || die "installed the CI package but it does not report revision ${sha:0:8} (see installed_rev)"
     return 0
 }
 
