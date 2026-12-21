@@ -678,24 +678,35 @@ _install_ci_package() {
     # Any branch of the fork will do, including the ci/ staging branch a port
     # is built from: what matters is that the run built HEAD's native code.
     # Pull-request runs upload no package, so they are skipped.
+    #
+    # A FINISHED build of the same native code always wins over a newer one
+    # still running. Taking the newest match first and stopping there is what
+    # made the 2026-12-21 port look unbuilt: the push re-ran CI on a commit the
+    # staging branch had already built, "wait for it?" got a no, and the
+    # successful run below it was never looked at.
+    local building="" building_sha="" building_st=""
     while read -r r s st; do
         [ -n "$st" ] || continue
         native_differs "$s" "$head" && continue
         if [ "$st" = success ]; then run="$r"; sha="$s"; break; fi
-        # Building right now (e.g. the other machine just pushed): waiting a
-        # few minutes beats compiling here.
-        if [ "$st" = in_progress ] || [ "$st" = queued ] || [ "$st" = pending ] || [ "$st" = waiting ]; then
-            if ask "CI run $r is building this code right now (${s:0:8}, $st). Wait for it instead of compiling here?" y; then
-                ci_wait "$r" || return 1
-                run="$r"; sha="$s"
-            fi
-            break
+        if [ -z "$building" ] && { [ "$st" = in_progress ] || [ "$st" = queued ] || [ "$st" = pending ] || [ "$st" = waiting ]; }; then
+            building="$r"; building_sha="$s"; building_st="$st"
         fi
     done < <(gh run list --repo "$slug" --workflow "$CI_WORKFLOW" --limit 40 \
                 --json databaseId,headSha,status,conclusion,event \
                 -q '.[] | select(.event != "pull_request")
                         | select(.conclusion == "success" or .conclusion == "" or .conclusion == null)
                         | "\(.databaseId) \(.headSha) \(if .conclusion == "success" then "success" else .status end)"' 2>/dev/null)
+
+    # Nothing finished, but CI is building this code right now (e.g. the
+    # other machine just pushed): waiting a few minutes beats compiling here,
+    # and starting a second build of the same code would only wait longer.
+    if [ -z "$run" ] && [ -n "$building" ]; then
+        ask "CI run $building is building this code right now (${building_sha:0:8}, $building_st). Wait for it instead of compiling here?" y \
+            || return 1
+        ci_wait "$building" || return 1
+        run="$building"; sha="$building_sha"
+    fi
 
     if [ -z "$run" ]; then
         step "no CI build of HEAD's native code yet"
