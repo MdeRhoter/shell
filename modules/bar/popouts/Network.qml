@@ -348,8 +348,8 @@ ColumnLayout {
     IconTextButton {
         Layout.fillWidth: true
         Layout.topMargin: Tokens.spacing.medium
-        inactiveColour: Colours.palette.m3primaryContainer
-        inactiveOnColour: Colours.palette.m3onPrimaryContainer
+        inactiveColour: Colours.palette.primaryContainer
+        inactiveOnColour: Colours.palette.onPrimaryContainer
         verticalPadding: Tokens.padding.extraSmall
         text: Tr.tr("Open settings")
         icon: "settings"

@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import Caelestia.Config
 import Caelestia.I18n
+import Caelestia.Scheme
 import qs.components
 import qs.components.controls
 import qs.services
@@ -53,7 +54,7 @@ ColumnLayout {
     StyledText {
         visible: Peripherals.devices.length === 0
         text: Tr.tr("No devices reported by OpenLogi")
-        color: Colours.palette.m3onSurfaceVariant
+        color: Colours.palette.onSurfaceVariant
         font: Tokens.font.body.small
     }
 
@@ -67,7 +68,7 @@ ColumnLayout {
 
             required property var modelData
             readonly property bool low: Peripherals.isLow(modelData)
-            readonly property color accent: low ? Colours.palette.m3error : Colours.palette.m3primary
+            readonly property color accent: low ? Colours.palette.error : Colours.palette.primary
 
             Layout.fillWidth: true
             Layout.topMargin: Tokens.spacing.small
@@ -96,7 +97,7 @@ ColumnLayout {
 
                     StyledText {
                         text: root.statusText(device.modelData)
-                        color: device.low ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
+                        color: device.low ? Colours.palette.error : Colours.palette.onSurfaceVariant
                         font: Tokens.font.body.small
                     }
                 }
@@ -121,15 +122,15 @@ ColumnLayout {
         Layout.topMargin: Tokens.spacing.small
         visible: Peripherals.lastUpdated !== null
         text: Tr.tr("Updated %1").arg(Qt.formatTime(Peripherals.lastUpdated, Units.twelveHourClock ? "hh:mm a" : "hh:mm"))
-        color: Colours.palette.m3outline
+        color: Colours.palette.outline
         font: Tokens.font.body.small
     }
 
     IconTextButton {
         Layout.fillWidth: true
         Layout.topMargin: Tokens.spacing.small
-        inactiveColour: Colours.palette.m3primaryContainer
-        inactiveOnColour: Colours.palette.m3onPrimaryContainer
+        inactiveColour: Colours.palette.primaryContainer
+        inactiveOnColour: Colours.palette.onPrimaryContainer
         verticalPadding: Tokens.padding.extraSmall
         text: Tr.tr("Open OpenLogi")
         icon: "settings"

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Caelestia.Config
+import Caelestia.Scheme
 import qs.components
 import qs.services
 
@@ -15,7 +16,7 @@ StyledRect {
     Layout.fillWidth: true
     implicitHeight: row.implicitHeight + Tokens.padding.extraLargeIncreased
     radius: Tokens.rounding.large
-    color: Colours.layer(Colours.palette.m3surfaceContainer, 2)
+    color: Colours.layer(Colours.palette.surfaceContainer, 2)
 
     Behavior on implicitHeight {
         Anim {}

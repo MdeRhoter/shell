@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Caelestia.Config
+import Caelestia.Scheme
 import qs.components
 import qs.components.containers
 import qs.components.controls
@@ -37,7 +38,7 @@ Item {
     StyledRect {
         id: searchWrapper
 
-        color: Colours.layer(Colours.palette.m3surfaceContainer, 2)
+        color: Colours.layer(Colours.palette.surfaceContainer, 2)
         radius: Tokens.rounding.full
 
         anchors.top: parent.top
@@ -55,7 +56,7 @@ Item {
             anchors.leftMargin: root.padding
 
             text: "manage_search"
-            color: Colours.palette.m3onSurfaceVariant
+            color: Colours.palette.onSurfaceVariant
         }
 
         StyledTextField {
@@ -142,7 +143,7 @@ Item {
 
             highlight: StyledRect {
                 radius: Tokens.rounding.small
-                color: Colours.palette.m3onSurface
+                color: Colours.palette.onSurface
                 opacity: 0.08
 
                 y: list.currentItem?.y ?? 0

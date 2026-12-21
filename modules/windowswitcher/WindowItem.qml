@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Widgets
 import Caelestia.Config
+import Caelestia.Scheme
 import qs.components
 import qs.services
 import qs.utils
@@ -44,7 +45,7 @@ Item {
             implicitWidth: wsLabel.implicitWidth + Tokens.padding.small * 2
             implicitHeight: wsLabel.implicitHeight + Tokens.padding.extraSmall * 2
             radius: Tokens.rounding.small
-            color: Colours.palette.m3primaryContainer
+            color: Colours.palette.primaryContainer
 
             StyledText {
                 id: wsLabel
@@ -52,7 +53,7 @@ Item {
                 anchors.centerIn: parent
                 text: root.window.workspace?.address || "?"
                 font: Tokens.font.body.builders.small.weight(Font.Bold).build()
-                color: Colours.palette.m3onPrimaryContainer
+                color: Colours.palette.onPrimaryContainer
             }
         }
 
@@ -93,7 +94,7 @@ Item {
                 anchors.top: title.bottom
                 text: root.window.lastIpcObject.class
                 font: Tokens.font.body.small
-                color: Colours.palette.m3outline
+                color: Colours.palette.outline
                 elide: Text.ElideRight
                 width: parent.width
             }

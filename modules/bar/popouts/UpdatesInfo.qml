@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Caelestia.Config
+import Caelestia.Scheme
 import qs.components
 import qs.components.containers
 import qs.components.controls
@@ -20,7 +21,7 @@ ColumnLayout {
                 : Updates.count > 0
                     ? qsTr("%1 pending update%2").arg(Updates.count).arg(Updates.count === 1 ? "" : "s")
                     : qsTr("System is up to date")
-        color: !Updates.loading && Updates.error.length > 0 ? Colours.palette.m3error : Colours.palette.m3onSurface
+        color: !Updates.loading && Updates.error.length > 0 ? Colours.palette.error : Colours.palette.onSurface
         font.weight: Font.Medium
     }
 
@@ -29,7 +30,7 @@ ColumnLayout {
         visible: !Updates.loading && Updates.error.length > 0
         text: Updates.error
         wrapMode: Text.Wrap
-        color: Colours.palette.m3error
+        color: Colours.palette.error
         font: Tokens.font.mono.small
     }
 
@@ -38,14 +39,14 @@ ColumnLayout {
         visible: !Updates.loading && Updates.error.length === 0 && Updates.aurError.length > 0
         text: qsTr("AUR check failed: %1").arg(Updates.aurError)
         wrapMode: Text.Wrap
-        color: Colours.palette.m3error
+        color: Colours.palette.error
         font: Tokens.font.mono.small
     }
 
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: 1
-        color: Colours.palette.m3outline
+        color: Colours.palette.outline
         opacity: 0.3
         visible: !Updates.loading && Updates.count > 0
     }

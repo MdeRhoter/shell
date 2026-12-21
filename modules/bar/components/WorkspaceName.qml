@@ -2,13 +2,14 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Caelestia.Config
+import Caelestia.Scheme
 import qs.components
 import qs.services
 
 StyledRect {
     id: root
 
-    readonly property color colour: Colours.palette.m3secondary
+    readonly property color colour: Colours.palette.secondary
     readonly property int padding: Tokens.padding.small
     
     readonly property string workspaceGroup: WorkspaceNameConfig.labelForWorkspace(Hypr.activeWsNumber)
@@ -27,7 +28,7 @@ StyledRect {
     implicitWidth: Tokens.sizes.bar.innerWidth
     implicitHeight: layout.implicitHeight + root.padding * 2
 
-    color: Qt.alpha(Colours.tPalette.m3surfaceContainer, Colours.tPalette.m3surfaceContainer.a)
+    color: Qt.alpha(Colours.tPalette.surfaceContainer, Colours.tPalette.surfaceContainer.a)
     radius: Tokens.rounding.full
 
     MouseArea {

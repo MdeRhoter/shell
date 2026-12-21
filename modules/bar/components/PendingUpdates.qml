@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Caelestia.Config
+import Caelestia.Scheme
 import qs.components
 import qs.services
 
@@ -11,12 +12,12 @@ StyledRect {
 
     readonly property bool hasUpdates: Updates.count > 0
     readonly property bool hasError: !Updates.loading && Updates.error.length > 0
-    readonly property color colour: hasError ? Colours.palette.m3error : hasUpdates ? Colours.palette.m3tertiary : Colours.palette.m3secondary
+    readonly property color colour: hasError ? Colours.palette.error : hasUpdates ? Colours.palette.tertiary : Colours.palette.secondary
 
     implicitWidth: Tokens.sizes.bar.innerWidth
     implicitHeight: layout.implicitHeight + Tokens.padding.small * 2
 
-    color: Qt.alpha(Colours.tPalette.m3surfaceContainer, Colours.tPalette.m3surfaceContainer.a)
+    color: Qt.alpha(Colours.tPalette.surfaceContainer, Colours.tPalette.surfaceContainer.a)
     radius: Tokens.rounding.full
 
     MouseArea {

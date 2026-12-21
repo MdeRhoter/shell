@@ -179,7 +179,7 @@ StyledRect {
                                 anchors.centerIn: parent
 
                                 text: "coffee"
-                                color: Colours.palette.m3primary
+                                color: Colours.palette.primary
                                 fill: 1
 
                                 scale: RuntimeState.inhibitIdle ? 1 : 0.5
@@ -236,7 +236,7 @@ StyledRect {
                                     animate: true
                                     text: "mouse"
                                     fill: 1
-                                    color: Peripherals.isLow(Peripherals.mouse) ? Colours.palette.m3error : root.colour
+                                    color: Peripherals.isLow(Peripherals.mouse) ? Colours.palette.error : root.colour
                                 }
 
                                 StyledText {
@@ -244,7 +244,7 @@ StyledRect {
                                     animate: true
                                     text: Peripherals.mouse ? `${Peripherals.mouse.percentage}` : ""
                                     font: Tokens.font.mono.small
-                                    color: Peripherals.isLow(Peripherals.mouse) ? Colours.palette.m3error : root.colour
+                                    color: Peripherals.isLow(Peripherals.mouse) ? Colours.palette.error : root.colour
                                 }
                             }
                         }
