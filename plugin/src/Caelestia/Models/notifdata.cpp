@@ -284,7 +284,8 @@ void NotifData::syncFromBacker() {
         dirty = true;
         emit progressChanged();
     }
-    if (const auto timeout = static_cast<int>(m_backer->property("expireTimeout").toReal() * 1000); timeout > 0) {
+    // Quickshell passes the D-Bus expire_timeout through unchanged, i.e. already in milliseconds
+    if (const auto timeout = static_cast<int>(m_backer->property("expireTimeout").toReal()); timeout > 0) {
         m_hasCustomTimeout = true;
         if (assign(m_expireTimeout, timeout)) {
             dirty = true;
