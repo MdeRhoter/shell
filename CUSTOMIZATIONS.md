@@ -424,6 +424,16 @@ Not the HX99G's 150/600/900/1800. See `~/.config/hypr/hypridle.conf`:
 
 ---
 
+## VisualAnalyser: no Pixmap-provider calls (2026-12-26)
+
+Upstream's `VisualAnalyser` (PR #2241) analysed `image://icon/...` sources by calling quickshell's
+icon provider (`QIcon::pixmap`) on the main thread. Qt's async image reader calls the same provider
+on its own thread, and `QIcon` is not thread-safe: the shell crashed at startup (pure virtual call /
+SIGSEGV in `QPlatformPixmap::fromFile`). The fork grabs the rendered `sourceItem` instead, as the old
+`ImageAnalyser` did. Files: `plugin/src/Caelestia/Multimedia/visualanalyser.{hpp,cpp}`,
+`components/effects/ColouredIcon.qml`, `components/widgets/notifs/NotifAvatar.qml`. Drop this once
+upstream fixes it; on a port, keep `sourceItem:` set wherever a `VisualAnalyser` gets an icon source.
+
 ## Pushing to origin
 
 ```bash

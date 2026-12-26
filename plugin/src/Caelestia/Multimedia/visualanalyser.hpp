@@ -3,8 +3,10 @@
 #include <qcolor.h>
 #include <qfuture.h>
 #include <qobject.h>
+#include <qpointer.h>
 #include <qqmlintegration.h>
 #include <qqmlparserstatus.h>
+#include <qquickitem.h>
 #include <qurl.h>
 
 #include <caelestia/media/analysis.hpp>
@@ -17,6 +19,9 @@ class VisualAnalyser : public QObject, public QQmlParserStatus {
     QML_ELEMENT
 
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
+    // The item that renders `source`. Pixmap image providers (image://icon/...) are analysed by
+    // grabbing this item: calling such a provider directly races Qt's own image reader thread.
+    Q_PROPERTY(QQuickItem* sourceItem READ sourceItem WRITE setSourceItem NOTIFY sourceItemChanged)
     Q_PROPERTY(QColor dominantColour READ dominantColour NOTIFY dominantColourChanged)
     Q_PROPERTY(qreal luminance READ luminance NOTIFY luminanceChanged)
 
@@ -26,6 +31,9 @@ public:
     [[nodiscard]] QString source() const;
     void setSource(const QString& source);
 
+    [[nodiscard]] QQuickItem* sourceItem() const;
+    void setSourceItem(QQuickItem* sourceItem);
+
     [[nodiscard]] QColor dominantColour() const;
     [[nodiscard]] qreal luminance() const;
 
@@ -34,11 +42,16 @@ public:
 
 signals:
     void sourceChanged();
+    void sourceItemChanged();
     void dominantColourChanged();
     void luminanceChanged();
 
+private slots:
+    void grabSourceItem();
+
 private:
     QString m_source;
+    QPointer<QQuickItem> m_sourceItem;
     media::Analysis m_analysis;
     bool m_complete = false;
 

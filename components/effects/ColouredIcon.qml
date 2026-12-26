@@ -20,6 +20,7 @@ IconImage {
             id: analyser
 
             source: root.source
+            sourceItem: root
         }
     }
 }

@@ -212,6 +212,7 @@ Item {
                 id: analyser
 
                 source: fadeIcon.source
+                sourceItem: fadeIcon
             }
         }
     }

@@ -1,6 +1,9 @@
 #include "visualanalyser.hpp"
 
+#include <qmetaobject.h>
 #include <qqmlengine.h>
+#include <qquickitemgrabresult.h>
+#include <qquickwindow.h>
 #include <qquickimageprovider.h>
 #include <qsize.h>
 #include <qtconcurrentrun.h>
@@ -33,6 +36,21 @@ void VisualAnalyser::setSource(const QString& source) {
 
     m_source = source;
     emit sourceChanged();
+
+    if (m_complete)
+        resolve();
+}
+
+QQuickItem* VisualAnalyser::sourceItem() const {
+    return m_sourceItem;
+}
+
+void VisualAnalyser::setSourceItem(QQuickItem* sourceItem) {
+    if (m_sourceItem == sourceItem)
+        return;
+
+    m_sourceItem = sourceItem;
+    emit sourceItemChanged();
 
     if (m_complete)
         resolve();
@@ -81,14 +99,57 @@ void VisualAnalyser::analyseProvider(const QUrl& url) {
             QSize size;
             return media::analyseImage(provider->requestImage(id, &size, k_providerSize));
         }));
-    } else if (base->imageType() == QQmlImageProviderBase::Pixmap) {
-        auto* const provider = static_cast<QQuickImageProvider*>(base);
-        QSize size;
-        auto image = provider->requestPixmap(id, &size, k_providerSize).toImage();
-        apply(QtConcurrent::run([image = std::move(image)] {
+    } else if (m_sourceItem) {
+        // Never call a Pixmap provider from here. Quickshell's icon provider runs QIcon::pixmap, which
+        // is not thread-safe, and Qt calls the same provider from its image reader thread for every
+        // asynchronous Image. Doing it on the main thread too crashed the shell at startup
+        // (pure virtual call / SIGSEGV in QPlatformPixmap::fromFile). Read the rendered item instead.
+        QMetaObject::invokeMethod(this, &VisualAnalyser::grabSourceItem, Qt::QueuedConnection);
+    }
+}
+
+void VisualAnalyser::grabSourceItem() {
+    auto* const item = m_sourceItem.data();
+    if (!item || QUrl(m_source).scheme() != u"image")
+        return;
+
+    // Wait for the image to load (QQuickImageBase: status 1 == Ready), for a window and for a size
+    const auto* const meta = item->metaObject();
+    if (const int idx = meta->indexOfProperty("status"); idx >= 0) {
+        const auto prop = meta->property(idx);
+        if (prop.read(item).toInt() != 1) {
+            QObject::connect(item, prop.notifySignal(), this,
+                metaObject()->method(metaObject()->indexOfSlot("grabSourceItem()")), Qt::SingleShotConnection);
+            return;
+        }
+    }
+    if (!item->window()) {
+        QObject::connect(
+            item, &QQuickItem::windowChanged, this, &VisualAnalyser::grabSourceItem, Qt::SingleShotConnection);
+        return;
+    }
+    if (!item->window()->isVisible()) {
+        QObject::connect(item->window(), &QQuickWindow::visibleChanged, this, &VisualAnalyser::grabSourceItem,
+            Qt::SingleShotConnection);
+        return;
+    }
+    if (item->width() <= 0 || item->height() <= 0) {
+        QObject::connect(
+            item, &QQuickItem::widthChanged, this, &VisualAnalyser::grabSourceItem, Qt::SingleShotConnection);
+        QObject::connect(
+            item, &QQuickItem::heightChanged, this, &VisualAnalyser::grabSourceItem, Qt::SingleShotConnection);
+        return;
+    }
+
+    const auto result = item->grabToImage(k_providerSize);
+    if (!result)
+        return;
+
+    QObject::connect(result.data(), &QQuickItemGrabResult::ready, this, [this, result] {
+        apply(QtConcurrent::run([image = result->image()] {
             return media::analyseImage(image);
         }));
-    }
+    });
 }
 
 void VisualAnalyser::apply(QFuture<media::Analysis> future) {
